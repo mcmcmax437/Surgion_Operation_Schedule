@@ -751,10 +751,10 @@ html.dialog-open body{
 }
 .media-dialog .media-card.is-video .media-viewport{
   position:relative;
+  overflow:visible;
 }
 .media-dialog .media-card.is-video video{
-  position:absolute;
-  inset:0;
+  position:relative;
   display:block;
   width:100%!important;
   height:100%!important;

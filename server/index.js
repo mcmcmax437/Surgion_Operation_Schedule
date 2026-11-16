@@ -2,7 +2,7 @@ import "dotenv/config";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { execFile, spawn } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import express from "express";
 import cors from "cors";
@@ -644,130 +644,126 @@ async function videoCodecName(srcPath) {
   return String(stdout || "").trim().toLowerCase();
 }
 
-const liveMp4Jobs = new Map();
+const seekableMp4Jobs = new Map();
+const ffmpegRun = { timeout: 20 * 60 * 1000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 };
 
-function ffmpegPreviewArgs(codec) {
-  const copy = codec === "h264" || codec === "avc1";
-  const encode = copy
-    ? ["-c", "copy"]
-    : ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k"];
-  return [
-    "-map", "0:v:0",
-    "-map", "0:a:0?",
-    ...encode,
-    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-    "-f", "mp4",
-    "pipe:1",
-  ];
-}
-
-function startLiveMp4(srcPath, destPath) {
-  const existing = liveMp4Jobs.get(destPath);
-  if (existing) return existing;
-  const tmp = `${destPath}.part`;
-  const subscribers = new Set();
-  let resolve;
-  let reject;
-  const promise = new Promise((ok, fail) => {
-    resolve = ok;
-    reject = fail;
-  });
-  const job = {
-    promise,
-    subscribe(res) {
-      subscribers.add(res);
-      res.on("close", () => subscribers.delete(res));
-    },
-  };
-  liveMp4Jobs.set(destPath, job);
-  let settled = false;
-  const finish = (error, value) => {
-    if (settled) return;
-    settled = true;
-    liveMp4Jobs.delete(destPath);
-    if (error) reject(error);
-    else resolve(value);
-  };
-  (async () => {
-    let codec = "";
-    try {
-      codec = await videoCodecName(srcPath);
-    } catch {
-      codec = "";
-    }
-    const child = spawn(ffmpegBin, ["-y", "-i", srcPath, ...ffmpegPreviewArgs(codec)], { windowsHide: true });
-    const file = fs.createWriteStream(tmp);
-    child.stdout.on("data", (chunk) => {
-      if (!file.destroyed && !file.writableEnded) file.write(chunk);
-      for (const sub of subscribers) {
-        if (!sub.destroyed && !sub.writableEnded) sub.write(chunk);
-      }
-    });
-    child.stderr.on("data", () => {});
-    child.on("error", (error) => {
-      file.destroy();
-      fs.promises.unlink(tmp).catch(() => {});
-      finish(error);
-    });
-    child.on("close", (code) => {
-      file.end(() => {
-        if (code !== 0) {
-          fs.promises.unlink(tmp).catch(() => {});
-          const error = new Error(`ffmpeg exited ${code}`);
-          for (const sub of subscribers) {
-            if (!sub.destroyed) sub.destroy(error);
-          }
-          finish(error);
-          return;
-        }
-        fs.promises.rename(tmp, destPath).catch(() => {}).finally(() => {
-          for (const sub of subscribers) {
-            if (!sub.destroyed && !sub.writableEnded) sub.end();
-          }
-          finish(null, destPath);
-        });
-      });
-    });
-  })().catch((error) => finish(error));
-  return job;
+function previewIsFragmented(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const size = fs.fstatSync(fd).size;
+    const buf = Buffer.alloc(Math.min(96, size));
+    fs.readSync(fd, buf, 0, buf.length, 0);
+    const head = buf.toString("latin1");
+    return head.includes("iso5") || head.includes("iso6");
+  } catch {
+    return false;
+  } finally {
+    if (fd != null) fs.closeSync(fd);
+  }
 }
 
 function previewIsReady(destPath) {
-  return fs.existsSync(destPath) && fs.statSync(destPath).size > 1024;
+  return fs.existsSync(destPath) && fs.statSync(destPath).size > 1024 && !previewIsFragmented(destPath);
+}
+
+async function remuxFaststart(srcPath, destPath) {
+  const tmp = `${destPath}.seek.part`;
+  await execFileAsync(ffmpegBin, [
+    "-y", "-i", srcPath,
+    "-map", "0:v:0",
+    "-map", "0:a:0?",
+    "-c", "copy",
+    "-movflags", "+faststart",
+    tmp,
+  ], ffmpegRun);
+  await fs.promises.rename(tmp, destPath);
+}
+
+async function buildSeekableMp4(srcPath, destPath) {
+  const tmp = `${destPath}.part`;
+  let codec = "";
+  try {
+    codec = await videoCodecName(srcPath);
+  } catch {
+    codec = "";
+  }
+  const copy = codec === "h264" || codec === "avc1";
+  const encode = copy
+    ? ["-c", "copy"]
+    : ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k"];
+  try {
+    await execFileAsync(ffmpegBin, [
+      "-y", "-i", srcPath,
+      "-map", "0:v:0",
+      "-map", "0:a:0?",
+      ...encode,
+      "-movflags", "+faststart",
+      tmp,
+    ], ffmpegRun);
+  } catch (error) {
+    await fs.promises.unlink(tmp).catch(() => {});
+    if (!copy) throw error;
+    console.warn("MP4 remux failed, re-encoding:", error?.message || error);
+    await execFileAsync(ffmpegBin, [
+      "-y", "-i", srcPath,
+      "-map", "0:v:0",
+      "-map", "0:a:0?",
+      "-c:v", "libx264",
+      "-preset", "ultrafast",
+      "-crf", "23",
+      "-pix_fmt", "yuv420p",
+      "-c:a", "aac",
+      "-b:a", "128k",
+      "-movflags", "+faststart",
+      tmp,
+    ], ffmpegRun);
+  }
+  await fs.promises.rename(tmp, destPath);
+}
+
+function ensureSeekableMp4(srcPath, destPath) {
+  if (previewIsReady(destPath)) return Promise.resolve(destPath);
+  const running = seekableMp4Jobs.get(destPath);
+  if (running) return running;
+  const job = (async () => {
+    if (fs.existsSync(destPath) && fs.statSync(destPath).size > 1024 && previewIsFragmented(destPath)) {
+      const fragmented = `${destPath}.frag`;
+      await fs.promises.rename(destPath, fragmented);
+      try {
+        await remuxFaststart(fragmented, destPath);
+      } catch (error) {
+        console.warn("Fragmented preview remux failed, re-encoding:", error?.message || error);
+        await fs.promises.unlink(destPath).catch(() => {});
+        await buildSeekableMp4(srcPath, destPath);
+      }
+      await fs.promises.unlink(fragmented).catch(() => {});
+    }
+    if (!previewIsReady(destPath)) {
+      await fs.promises.unlink(destPath).catch(() => {});
+      await buildSeekableMp4(srcPath, destPath);
+    }
+    return destPath;
+  })().catch(async (error) => {
+    await fs.promises.unlink(`${destPath}.part`).catch(() => {});
+    await fs.promises.unlink(`${destPath}.seek.part`).catch(() => {});
+    throw error;
+  }).finally(() => {
+    seekableMp4Jobs.delete(destPath);
+  });
+  seekableMp4Jobs.set(destPath, job);
+  return job;
 }
 
 async function sendBrowserPreview(req, res, srcPath, destPath, downloadName) {
-  if (previewIsReady(destPath)) {
-    streamLocalFile(req, res, destPath, {
-      mime: "video/mp4",
-      downloadName,
-      wantDownload: false,
-    });
-    return;
-  }
-  const running = liveMp4Jobs.get(destPath);
-  if (running) {
-    await running.promise;
-    if (!previewIsReady(destPath)) throw new Error("preview was not created");
-    if (!res.headersSent) {
-      streamLocalFile(req, res, destPath, {
-        mime: "video/mp4",
-        downloadName,
-        wantDownload: false,
-      });
-    }
-    return;
-  }
-  const job = startLiveMp4(srcPath, destPath);
-  res.status(200);
-  res.setHeader("Content-Type", "video/mp4");
-  res.setHeader("Cache-Control", "private");
-  res.setHeader(
-    "Content-Disposition",
-    `inline; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
-  );
-  job.subscribe(res);
-  await job.promise;
+  await ensureSeekableMp4(srcPath, destPath);
+  if (res.headersSent) return;
+  if (!previewIsReady(destPath)) throw new Error("preview was not created");
+  streamLocalFile(req, res, destPath, {
+    mime: "video/mp4",
+    downloadName,
+    wantDownload: false,
+  });
 }
 
 /** Convert uploaded images to AVIF. Videos stay as the original file. */
@@ -898,7 +894,7 @@ function streamLocalFile(req, res, full, { mime, downloadName, wantDownload }) {
     "Content-Disposition",
     `${wantDownload ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(downloadName)}`,
   );
-  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Cache-Control", wantDownload ? "private, no-store" : "private, max-age=86400");
 
   if (!range) {
     res.setHeader("Content-Length", size);

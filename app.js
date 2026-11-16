@@ -1998,11 +1998,14 @@ function renderMediaSlide() {
     video.muted = true;
     video.defaultMuted = true;
     video.volume = 0;
+    let playbackStarted = false;
     const startMuted = () => {
       video.muted = true;
       video.volume = 0;
+      if (playbackStarted || video.seeking) return;
+      playbackStarted = true;
       const pending = video.play();
-      if (pending?.catch) pending.catch(() => {});
+      if (pending?.catch) pending.catch(() => { playbackStarted = false; });
     };
     const showVideoIssue = (detail) => {
       markLoaded();
@@ -2020,17 +2023,16 @@ function renderMediaSlide() {
         viewport?.querySelector(".media-playback-issue")?.remove();
       }
     };
-    ["loadedmetadata", "loadeddata", "canplay", "playing"].forEach((evt) => {
-      video.addEventListener(evt, () => {
-        revealVideo();
-        startMuted();
-      });
+    ["loadedmetadata", "loadeddata"].forEach((evt) => {
+      video.addEventListener(evt, revealVideo);
     });
-    startMuted();
+    video.addEventListener("canplay", () => {
+      revealVideo();
+      startMuted();
+    }, { once: true });
     video.addEventListener("error", () => {
       showVideoIssue("Не вдалося підготувати відео. Перевірте, що на сервері встановлено ffmpeg і сервіс перезапущено.");
     });
-    try { video.load(); } catch { /* ignore */ }
     setTimeout(() => {
       if (loadSettled || video.videoWidth > 0) return;
       showVideoIssue(
