@@ -2277,3 +2277,19 @@ label.is-locked select{
   .files-board.is-cards .files-grid{grid-template-columns:repeat(auto-fill,minmax(220px,240px))}
 }
 
+
+.error-stack {
+  max-height: 260px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 8px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: rgba(0, 0, 0, 0.04);
+  border-radius: 6px;
+}
+
+.error-log-critical td:first-child {
+  box-shadow: inset 3px 0 0 #c62828;
+}

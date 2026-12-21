@@ -110,3 +110,21 @@ CREATE TABLE IF NOT EXISTS change_logs (
   INDEX idx_change_entity (entity_type, entity_id),
   INDEX idx_change_actor (actor_user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS error_logs (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  level VARCHAR(16) NOT NULL DEFAULT 'error',
+  method VARCHAR(10) NULL,
+  path VARCHAR(512) NULL,
+  status SMALLINT NULL,
+  message TEXT NOT NULL,
+  stack TEXT NULL,
+  user_id CHAR(36) NULL,
+  user_name VARCHAR(255) NULL,
+  user_email VARCHAR(255) NULL,
+  user_role VARCHAR(32) NULL,
+  ip VARCHAR(64) NULL,
+  user_agent VARCHAR(512) NULL,
+  created_at DATETIME(3) NOT NULL,
+  INDEX idx_error_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

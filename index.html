@@ -471,6 +471,23 @@
           </label>
         </div>
 
+        <section class="log-fold" data-log-fold="errors">
+          <button class="log-fold-toggle" type="button" aria-expanded="true">
+            <span class="log-fold-chevron" aria-hidden="true"></span>
+            <h3>Помилки сервера</h3>
+          </button>
+          <div class="log-fold-body">
+            <section class="table-card">
+              <div class="table-scroll">
+                <table>
+                  <thead><tr><th>Час</th><th>Хто</th><th>Запит</th><th>Код</th><th>Помилка</th></tr></thead>
+                  <tbody id="errorLogsBody"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </section>
+
         <section class="log-fold" data-log-fold="access">
           <button class="log-fold-toggle" type="button" aria-expanded="true">
             <span class="log-fold-chevron" aria-hidden="true"></span>

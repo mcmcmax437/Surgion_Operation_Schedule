@@ -2260,11 +2260,12 @@ function readLogFolds() {
   try {
     const raw = JSON.parse(localStorage.getItem(LOG_FOLDS_KEY) || "{}");
     return {
+      errors: raw.errors === true,
       access: raw.access === true,
       changes: raw.changes === true,
     };
   } catch {
-    return { access: false, changes: false };
+    return { errors: false, access: false, changes: false };
   }
 }
 
@@ -2324,6 +2325,7 @@ const LOG_ACTION_LABELS = {
 
 let changeLogItems = [];
 let accessLogItems = [];
+let errorLogItems = [];
 
 function logActionLabel(action) {
   return LOG_ACTION_LABELS[action] || action || "—";
@@ -2433,14 +2435,54 @@ function renderAccessLogs() {
     `).join("") || `<tr><td colspan="5">${doctor ? "Немає входів за цим фільтром." : "Входів ще немає."}</td></tr>`;
 }
 
+const ERROR_REQUEST_LABELS = {
+  "PUT /api/operations": "Збереження операції",
+  "POST /api/operations": "Створення операції",
+  "DELETE /api/operations": "Видалення операції",
+};
+
+function errorRequestLabel(item) {
+  if (!item?.path) return "Процес сервера";
+  const base = String(item.path).replace(/\/(OP-\d+|[0-9a-f-]{36})(?=\/|$)/gi, "");
+  const label = ERROR_REQUEST_LABELS[`${item.method} ${base}`];
+  return label ? `${label} · ${item.method} ${item.path}` : `${item.method} ${item.path}`;
+}
+
+function errorWhoHtml(item) {
+  if (!item?.userName && !item?.userEmail) return '<span class="sub">—</span>';
+  const name = escapeHtml(item.userName || item.userEmail);
+  return `${name} ${logRoleTag(item.userRole)}`;
+}
+
+function renderErrorLogs() {
+  const body = $("#errorLogsBody");
+  if (!body) return;
+  body.innerHTML = errorLogItems.map((item) => {
+    const stack = item.stack
+      ? `<details><summary>Деталі</summary><pre class="error-stack">${escapeHtml(item.stack)}</pre></details>`
+      : "";
+    return `
+      <tr class="error-log-${escapeHtml(item.level || "error")}">
+        <td data-label="Час">${escapeHtml(formatDateTime(item.createdAt))}</td>
+        <td data-label="Хто">${errorWhoHtml(item)}</td>
+        <td data-label="Запит">${escapeHtml(errorRequestLabel(item))}</td>
+        <td data-label="Код">${escapeHtml(item.status ?? "—")}</td>
+        <td data-label="Помилка">${escapeHtml(item.message || "")}${stack}</td>
+      </tr>`;
+  }).join("") || '<tr><td colspan="5">Помилок не зафіксовано.</td></tr>';
+}
+
 async function loadLogs() {
   try {
     const selectedPatient = $("#logPatientFilter")?.value || "";
     const selectedDoctor = $("#logDoctorFilter")?.value || "";
-    const [changes, access] = await Promise.all([
+    const [changes, access, errors] = await Promise.all([
       api("/logs/changes?limit=500"),
       api("/logs/access?limit=150"),
+      api("/logs/errors?limit=200").catch(() => []),
     ]);
+
+    errorLogItems = Array.isArray(errors) ? errors : [];
 
     changeLogItems = Array.isArray(changes) ? changes : [];
     accessLogItems = Array.isArray(access) ? access : [];
@@ -2462,6 +2504,7 @@ async function loadLogs() {
       selectedDoctor,
       "Усі лікарі",
     );
+    renderErrorLogs();
     renderChangeLogs();
     renderAccessLogs();
   } catch (error) {
