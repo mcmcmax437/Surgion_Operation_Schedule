@@ -26,6 +26,12 @@ import {
   planOperationWrite,
 } from "./operation-guard.js";
 import {
+  errorJournalMiddleware,
+  installAsyncErrorRouting,
+  installProcessErrorJournal,
+  purgeOldErrors,
+} from "./error-log.js";
+import {
   clientIp,
   userAgent,
   logAccess,
@@ -174,7 +180,8 @@ async function recordLoginEvent(event, ip, ua, details) {
 fs.mkdirSync(uploadsDir, { recursive: true });
 
 const pool = createPool();
-const app = express();
+const app = installAsyncErrorRouting(express());
+installProcessErrorJournal(pool);
 const auth = requireAuth(pool);
 
 const upload = multer({
@@ -210,6 +217,7 @@ function optionalUpload(req, res, next) {
 }
 
 app.set("trust proxy", true);
+app.use(errorJournalMiddleware(pool));
 app.use(cors({ origin: true, credentials: true }));
 app.use("/api", (_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
@@ -2441,8 +2449,37 @@ app.get("/api/logs/access", auth, requireLogsAccess, async (req, res) => {
   res.json(await attachGeo(mapped));
 });
 
+app.get("/api/logs/errors", auth, requireLogsAccess, async (req, res) => {
+  const limit = Math.min(Number(req.query.limit) || 200, 500);
+  const [rows] = await pool.query(
+    `SELECT id, level, method, path, status, message, stack, user_id, user_name, user_email, user_role,
+            ip, user_agent, created_at
+     FROM error_logs
+     ORDER BY created_at DESC, id DESC
+     LIMIT ${limit}`,
+  );
+  res.json(rows.map((row) => ({
+    id: row.id,
+    level: row.level,
+    method: row.method,
+    path: row.path,
+    status: row.status == null ? null : Number(row.status),
+    message: row.message,
+    stack: row.stack,
+    userId: row.user_id,
+    userName: row.user_name,
+    userEmail: row.user_email,
+    userRole: row.user_role ? normalizeRole(row.user_role) : null,
+    ip: row.ip,
+    userAgent: row.user_agent,
+    createdAt: row.created_at,
+  })));
+});
+
 app.use((error, _req, res, _next) => {
   console.error(error);
+  res.locals.errorStack = error?.stack || String(error);
+  if (res.headersSent) return;
   if (error instanceof multer.MulterError) {
     if (error.code === "LIMIT_FILE_SIZE") {
       return res.status(413).json({ error: "Файл завеликий. Максимум 512 МБ." });
@@ -2468,6 +2505,8 @@ try {
   process.exit(1);
 }
 
+await purgeOldErrors(pool);
+
 try {
   await runArchiveMaintenance(true);
 } catch (error) {
@@ -2479,6 +2518,7 @@ setInterval(() => {
   runArchiveMaintenance(true).catch((error) => {
     console.error("Archive maintenance failed:", error);
   });
+  purgeOldErrors(pool);
 }, ARCHIVE_JOB_MS);
 
 function listenForApi(attempt = 0) {
