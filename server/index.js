@@ -33,6 +33,7 @@ import {
 } from "./error-log.js";
 import {
   describeUserLinks,
+  findActiveUserByName,
   findActiveUserForStaff,
   loadStaffRows,
   maskEmail,
@@ -41,6 +42,7 @@ import {
   setUserStaffLink,
   syncStaffLinks,
 } from "./staff-link.js";
+import { formatAccountName } from "./name-format.js";
 import {
   clientIp,
   userAgent,
@@ -1141,15 +1143,17 @@ async function issueLoginResponse(res, {
 // Finds the staff entry a new account belongs to. Refuses when that person
 // already has an active account: a forgotten password must not end in a
 // second account with the default role.
+function existingAccountMessage(owner) {
+  return `Для вас уже є акаунт (${maskEmail(owner.email)}). Якщо забули пароль, не створюйте новий, а зверніться до адміністратора.`;
+}
+
 async function staffLinkForNewAccount(name) {
+  const sameName = await findActiveUserByName(pool, name);
+  if (sameName) return { conflict: existingAccountMessage(sameName) };
   const match = matchStaff(name, await loadStaffRows(pool));
   if (!match) return { link: null };
   const owner = await findActiveUserForStaff(pool, match.type, match.name);
-  if (owner) {
-    return {
-      conflict: `Для вас уже є акаунт (${maskEmail(owner.email)}). Якщо забули пароль, зверніться до адміністратора.`,
-    };
-  }
+  if (owner) return { conflict: existingAccountMessage(owner) };
   return { link: match };
 }
 
@@ -1160,14 +1164,15 @@ app.post("/api/register", async (req, res) => {
   const ip = clientIp(req);
   const ua = userAgent(req);
   const email = normalizeEmail(req.body?.email);
-  const name = String(req.body?.name || "").trim();
+  const formatted = formatAccountName(req.body?.name);
+  const name = formatted.name || "";
   const password = String(req.body?.password || "");
 
   if (!isValidEmail(email)) {
     return res.status(400).json({ error: "Вкажіть коректний email." });
   }
-  if (name.length < 2) {
-    return res.status(400).json({ error: "Вкажіть ПІБ або імʼя лікаря." });
+  if (formatted.error) {
+    return res.status(400).json({ error: formatted.error });
   }
   if (password.length < 8) {
     return res.status(400).json({ error: "Пароль має містити щонайменше 8 символів." });
@@ -1383,7 +1388,7 @@ app.post("/api/auth/google", async (req, res) => {
     const payload = ticket.getPayload() || {};
     const googleSub = payload.sub;
     const email = normalizeEmail(payload.email || "");
-    const name = String(payload.name || email || "Google user").trim();
+    let name = String(payload.name || email || "Google user").trim();
     const emailVerified = Boolean(payload.email_verified);
     if (!googleSub || !email || !emailVerified) {
       await recordLoginEvent("login_fail", ip, ua, {
@@ -1401,6 +1406,20 @@ app.post("/api/auth/google", async (req, res) => {
       if (user) {
         if (!user.google_sub) await linkGoogleSub(pool, user.id, googleSub);
       } else if (REGISTRATION_ENABLED) {
+        const formatted = formatAccountName(name);
+        if (formatted.error) {
+          await recordLoginEvent("login_fail", ip, ua, {
+            email,
+            name,
+            method: "google",
+            reason: "invalid_name",
+            reasonText: "Імʼя з Google не у форматі «Прізвище І.Б.» кирилицею.",
+          });
+          return res.status(400).json({
+            error: "Новий акаунт через Google створити не можна: імʼя в Google не кирилицею. Зареєструйтесь через форму з email і вкажіть «Прізвище І.Б.».",
+          });
+        }
+        name = formatted.name;
         const staffLink = await staffLinkForNewAccount(name);
         if (staffLink.conflict) {
           await recordLoginEvent("login_fail", ip, ua, {

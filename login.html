@@ -32,6 +32,7 @@
       #googleOfficialBtn{min-height:42px;display:flex;align-items:center;margin:10px 0 0}
       .show-password{display:flex!important;flex-direction:row!important;align-items:center;gap:8px;margin-top:8px}
       .register-hint{display:block;margin-top:4px;font-size:12px;font-weight:400;opacity:.75}
+      .register-hint.is-error{color:#c62828;opacity:1}
       .show-password input{width:18px;min-height:18px!important}
       .auth-links{
         display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;
@@ -92,7 +93,7 @@
         </form>
 
         <form class="auth-panel" id="registerPanel" hidden>
-          <label>Прізвище, імʼя та по батькові<input id="registerName" type="text" autocomplete="name" placeholder="Прізвище Імʼя По батькові" required /><small class="register-hint">Українською, як у списку лікарів відділення. Якщо забули пароль, не створюйте новий акаунт, а зверніться до адміністратора.</small></label>
+          <label>Прізвище та ініціали<input id="registerName" type="text" autocomplete="name" placeholder="Шевченко Т.Г." lang="uk" required /><small class="register-hint" id="registerNamePreview" aria-live="polite"></small><small class="register-hint">Кирилицею, у форматі «Прізвище І.Б.». Один лікар — один акаунт: якщо забули пароль, зверніться до адміністратора.</small></label>
           <label>Email<input id="registerEmail" type="email" autocomplete="email" placeholder="doctor@example.com" required /></label>
           <label>Пароль<input id="registerPassword" type="password" autocomplete="new-password" minlength="8" required /></label>
           <label>Підтвердження пароля<input id="registerPassword2" type="password" autocomplete="new-password" minlength="8" required /></label>
@@ -134,6 +135,6 @@
       </div>
     </section>
     <script src="api.js?v=20260918a"></script>
-    <script src="login.js?v=20260918a"></script>
+    <script src="login.js?v=20261222a"></script>
   </body>
 </html>
