@@ -1,3 +1,4 @@
+import { autoLinkUsers } from "./staff-link.js";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -287,6 +288,15 @@ export async function migrate(pool) {
     await pool.query(
       `ALTER TABLE users MODIFY COLUMN role ENUM('admin', 'doctor', 'anesthesiologist', 'subadmin') NOT NULL DEFAULT 'doctor'`,
     );
+  }
+
+  if (!(await columnExists(pool, "users", "staff_type"))) {
+    await pool.query(`ALTER TABLE users ADD COLUMN staff_type VARCHAR(32) NULL AFTER role`);
+    await pool.query(`ALTER TABLE users ADD COLUMN staff_name VARCHAR(255) NULL AFTER staff_type`);
+    await pool.query(`ALTER TABLE users ADD INDEX idx_users_staff (staff_type, staff_name)`);
+    // One-time: link existing accounts to the staff list by name.
+    const linked = await autoLinkUsers(pool);
+    console.log(`Staff links: linked ${linked.length} existing accounts by name`);
   }
 }
 

@@ -61,6 +61,8 @@ export function publicUser(row) {
     role: normalizeRole(row.role),
     status: row.status || "active",
     mustChangePassword: Number(row.must_change_password) === 1,
+    staffType: row.staff_type || null,
+    staffName: row.staff_name || null,
   };
 }
 

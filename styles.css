@@ -2293,3 +2293,32 @@ label.is-locked select{
 .error-log-critical td:first-child {
   box-shadow: inset 3px 0 0 #c62828;
 }
+
+.user-staff {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.user-staff.is-linked { color: #2e7d32; }
+.user-staff.is-missing { color: #b26a00; }
+.user-staff.is-duplicate { color: #c62828; font-weight: 600; }
+.user-staff .link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.staff-account {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  vertical-align: middle;
+}
+.staff-account.is-linked { background: rgba(46, 125, 50, 0.12); color: #2e7d32; }
+.staff-account.is-missing { background: rgba(178, 106, 0, 0.12); color: #b26a00; }
