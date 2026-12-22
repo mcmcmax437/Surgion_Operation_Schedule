@@ -680,7 +680,7 @@ function renderStaffLists() {
       const initials = formatShortName(name).replace(/[^A-Za-zА-Яа-яІіЇїЄєҐґЁё]/g, "").slice(0, 2).toUpperCase() || "?";
       return `<div class="staff-person">
         <span class="staff-person-avatar">${escapeHtml(initials)}</span>
-        <span class="staff-person-name">${escapeHtml(formatShortName(name))}</span>
+        <span class="staff-person-name">${escapeHtml(formatShortName(name))} ${staffAccountHtml(type, name)}</span>
         <div class="staff-actions">
           <button type="button" data-staff-action="edit" data-staff-type="${type}" data-index="${index}">Редагувати</button>
           <button type="button" data-staff-action="delete" data-staff-type="${type}" data-index="${index}">Видалити</button>
@@ -703,9 +703,23 @@ function resetStaffForm(type) {
   $(`#${prefix}CancelEdit`).hidden = true;
 }
 
+let staffRenames = [];
+
 async function saveStaffLists() {
-  staff = await api("/staff", { method: "PUT", json: staff });
+  const payload = { team: staff.team, anesthesiologists: staff.anesthesiologists, renames: staffRenames };
+  staffRenames = [];
+  staff = await api("/staff", { method: "PUT", json: payload });
   renderStaffLists();
+  if (canViewLogs && siteUsers.length) loadUsers();
+}
+
+function staffAccountHtml(type, name) {
+  const accounts = staff.accounts;
+  if (!accounts) return "";
+  const account = accounts[`${type}:${name}`];
+  return account
+    ? `<span class="staff-account is-linked" title="Акаунт: ${escapeHtml(account.name || "")}">акаунт є</span>`
+    : '<span class="staff-account is-missing">немає акаунта</span>';
 }
 
 async function submitStaff(type, event) {
@@ -719,7 +733,11 @@ async function submitStaff(type, event) {
     return;
   }
   if (editIndex === "") staff[type].push(name);
-  else staff[type][Number(editIndex)] = name;
+  else {
+    const previous = staff[type][Number(editIndex)];
+    if (previous && previous !== name) staffRenames.push({ type, from: previous, to: name });
+    staff[type][Number(editIndex)] = name;
+  }
   await saveStaffLists();
   resetStaffForm(type);
 }
@@ -2975,6 +2993,63 @@ function userAuthFlags(user) {
   return parts.length ? parts.join(" · ") : "—";
 }
 
+const STAFF_TYPE_LABELS = { team: "Хірург", anesthesiologists: "Анестезіолог" };
+
+function userStaffHtml(user) {
+  const parts = [];
+  if (user.staffName) {
+    parts.push(`<small class="user-staff is-linked">${escapeHtml(STAFF_TYPE_LABELS[user.staffType] || "")}: ${escapeHtml(user.staffName)}</small>`);
+  } else if (user.status !== "disabled") {
+    const hint = user.suggestedStaff
+      ? ` · схоже на ${escapeHtml(user.suggestedStaff.name)} <button type="button" class="link-button" data-user-action="link-staff" data-user-id="${escapeHtml(user.id)}">Привʼязати</button>`
+      : "";
+    parts.push(`<small class="user-staff is-missing">Не привʼязано до списку${hint}</small>`);
+  }
+  if (user.duplicateOf?.length) {
+    const others = user.duplicateOf
+      .map((id) => siteUsers.find((item) => item.id === id))
+      .filter(Boolean)
+      .map((item) => `${item.name} (${item.email})`)
+      .join(", ");
+    parts.push(`<small class="user-staff is-duplicate" title="${escapeHtml(others)}">Дубль: ${escapeHtml(others)}</small>`);
+  }
+  return parts.join("");
+}
+
+function fillUserStaffSelect(user) {
+  const select = $("#userStaff");
+  if (!select) return;
+  const group = (type, label) => {
+    const names = staff[type] || [];
+    if (!names.length) return "";
+    return `<optgroup label="${escapeHtml(label)}">${names.map((name) => {
+      const key = `${type}:${name}`;
+      const owner = staff.accounts?.[key];
+      const busy = owner && owner.userId !== user.id ? ` — акаунт: ${owner.name}` : "";
+      return `<option value="${escapeHtml(key)}">${escapeHtml(name)}${escapeHtml(busy)}</option>`;
+    }).join("")}</optgroup>`;
+  };
+  select.innerHTML = `<option value="">— не привʼязано —</option>${group("team", "Хірурги")}${group("anesthesiologists", "Анестезіологи")}`;
+  select.value = user.staffKey || (user.staffType ? `${user.staffType}:${user.staffName}` : "");
+}
+
+async function linkSuggestedStaff(userId) {
+  const user = siteUsers.find((item) => item.id === userId);
+  if (!user?.suggestedStaff) return;
+  if (!confirm(`Привʼязати акаунт «${user.name}» до «${user.suggestedStaff.name}»?`)) return;
+  try {
+    await api(`/users/${userId}`, { method: "PUT", json: { staffKey: user.suggestedStaff.key } });
+    await Promise.all([loadUsers(), reloadStaff()]);
+  } catch (error) {
+    alert(error.message || "Не вдалося привʼязати акаунт.");
+  }
+}
+
+async function reloadStaff() {
+  staff = await api("/staff");
+  renderStaffLists();
+}
+
 function renderUsers() {
   const body = $("#usersBody");
   const empty = $("#usersEmpty");
@@ -2988,7 +3063,7 @@ function renderUsers() {
       <tr data-user-id="${escapeHtml(user.id)}">
         <td data-label="Імʼя"><strong>${escapeHtml(user.name || "—")}</strong>${isSelf ? " <small>(ви)</small>" : ""}</td>
         <td data-label="Email">${escapeHtml(user.email || "—")}</td>
-        <td data-label="Роль"><span class="user-role">${escapeHtml(userRoleLabel(user.role))}</span></td>
+        <td data-label="Роль"><span class="user-role">${escapeHtml(userRoleLabel(user.role))}</span>${userStaffHtml(user)}</td>
         <td data-label="Статус"><span class="user-status ${statusClass}">${escapeHtml(userStatusLabel(user.status))}</span></td>
         <td data-label="Вхід"><span class="user-auth-flags">${escapeHtml(userAuthFlags(user))}</span></td>
         <td data-label="Створено">${escapeHtml(formatDateTime(user.createdAt))}</td>
@@ -3036,6 +3111,7 @@ function openUserEditor(user) {
     $("#userRole").value = known.includes(user.role) ? user.role : "doctor";
   }
   if ($("#userStatus")) $("#userStatus").value = user.status === "disabled" ? "disabled" : "active";
+  fillUserStaffSelect(user);
   if ($("#userPassword")) $("#userPassword").value = "";
   fillUserMeta(user);
   openModalDialog($("#userDialog"));
@@ -3056,6 +3132,7 @@ async function saveUserEdit(event) {
     role: $("#userRole")?.value || "doctor",
     status: $("#userStatus")?.value || "active",
   };
+  if ($("#userStaff")) payload.staffKey = $("#userStaff").value;
   const password = $("#userPassword")?.value || "";
   if (password) payload.password = password;
   const saveButton = $("#saveUser");
@@ -3063,7 +3140,7 @@ async function saveUserEdit(event) {
   try {
     await api(`/users/${id}`, { method: "PUT", json: payload });
     closeUserEditor();
-    await loadUsers();
+    await Promise.all([loadUsers(), reloadStaff()]);
   } catch (error) {
     alert(error.message || "Не вдалося зберегти користувача.");
   } finally {
@@ -3246,8 +3323,19 @@ on("#usersBody", "click", (event) => {
     toggleBanUser(userId);
     return;
   }
+  if (action === "link-staff") {
+    linkSuggestedStaff(userId);
+    return;
+  }
   if (action === "delete") deleteSiteUser(userId);
   if (action === "temp-password") issueTemporaryPassword(userId);
+});
+on("#userStaff", "change", () => {
+  const role = $("#userRole");
+  const type = String($("#userStaff")?.value || "").split(":")[0];
+  if (!role || role.value === "admin" || role.value === "subadmin") return;
+  if (type === "anesthesiologists") role.value = "anesthesiologist";
+  if (type === "team") role.value = "doctor";
 });
 on("#teamStaffForm", "submit", (event) => submitStaff("team", event));
 on("#anesthesiologistStaffForm", "submit", (event) => submitStaff("anesthesiologists", event));

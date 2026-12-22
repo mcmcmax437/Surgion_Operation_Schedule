@@ -32,6 +32,16 @@ import {
   purgeOldErrors,
 } from "./error-log.js";
 import {
+  describeUserLinks,
+  findActiveUserForStaff,
+  loadStaffRows,
+  maskEmail,
+  matchStaff,
+  parseStaffKey,
+  setUserStaffLink,
+  syncStaffLinks,
+} from "./staff-link.js";
+import {
   clientIp,
   userAgent,
   logAccess,
@@ -266,6 +276,7 @@ const LOG_USER_FIELDS = [
   ["name", "Користувач"],
   ["email", "Email"],
   ["role", "Роль"],
+  ["staffName", "Лікар зі списку"],
   ["status", "Статус акаунта"],
 ];
 
@@ -1127,6 +1138,21 @@ async function issueLoginResponse(res, {
   });
 }
 
+// Finds the staff entry a new account belongs to. Refuses when that person
+// already has an active account: a forgotten password must not end in a
+// second account with the default role.
+async function staffLinkForNewAccount(name) {
+  const match = matchStaff(name, await loadStaffRows(pool));
+  if (!match) return { link: null };
+  const owner = await findActiveUserForStaff(pool, match.type, match.name);
+  if (owner) {
+    return {
+      conflict: `Для вас уже є акаунт (${maskEmail(owner.email)}). Якщо забули пароль, зверніться до адміністратора.`,
+    };
+  }
+  return { link: match };
+}
+
 app.post("/api/register", async (req, res) => {
   if (!REGISTRATION_ENABLED) {
     return res.status(403).json({ error: "Реєстрація вимкнена." });
@@ -1152,16 +1178,31 @@ app.post("/api/register", async (req, res) => {
     if (existing) {
       return res.status(409).json({ error: "Користувач із таким email уже існує." });
     }
+    const staffLink = await staffLinkForNewAccount(name);
+    if (staffLink.conflict) {
+      await recordLoginEvent("login_fail", ip, ua, {
+        email,
+        name,
+        method: "password",
+        reason: "duplicate_account",
+        reasonText: "Спроба зареєструвати другий акаунт для того самого лікаря.",
+      });
+      return res.status(409).json({ error: staffLink.conflict });
+    }
     const passwordHash = await hashPassword(password);
     // No .env admin setup required: the first registered account becomes admin.
-    const role = (await countActiveAdmins(pool)) === 0 ? "admin" : "doctor";
-    const user = await createUser(pool, {
+    let role = (await countActiveAdmins(pool)) === 0 ? "admin" : "doctor";
+    let user = await createUser(pool, {
       email,
       name,
       passwordHash,
       role,
       status: "active",
     });
+    if (staffLink.link) {
+      role = await setUserStaffLink(pool, user, staffLink.link);
+      user = await findUserById(pool, user.id);
+    }
     await issueLoginResponse(res, {
       pool,
       user,
@@ -1360,6 +1401,17 @@ app.post("/api/auth/google", async (req, res) => {
       if (user) {
         if (!user.google_sub) await linkGoogleSub(pool, user.id, googleSub);
       } else if (REGISTRATION_ENABLED) {
+        const staffLink = await staffLinkForNewAccount(name);
+        if (staffLink.conflict) {
+          await recordLoginEvent("login_fail", ip, ua, {
+            email,
+            name,
+            method: "google",
+            reason: "duplicate_account",
+            reasonText: "Спроба зареєструвати другий акаунт для того самого лікаря.",
+          });
+          return res.status(409).json({ error: staffLink.conflict });
+        }
         const role = (await countActiveAdmins(pool)) === 0 ? "admin" : "doctor";
         user = await createUser(pool, {
           email,
@@ -1368,6 +1420,10 @@ app.post("/api/auth/google", async (req, res) => {
           role,
           status: "active",
         });
+        if (staffLink.link) {
+          await setUserStaffLink(pool, user, staffLink.link);
+          user = await findUserById(pool, user.id);
+        }
       } else {
         await recordLoginEvent("login_fail", ip, ua, {
           email,
@@ -1834,11 +1890,24 @@ app.get("/api/attachments/:id", auth, async (req, res) => {
   await sendStoredFile(req, res, rows[0]);
 });
 
-app.get("/api/staff", auth, async (_req, res) => {
+async function staffAccounts() {
+  const [rows] = await pool.query(
+    `SELECT id, name, staff_type, staff_name FROM users
+     WHERE status = 'active' AND staff_type IS NOT NULL`,
+  );
+  const accounts = {};
+  for (const row of rows) {
+    accounts[`${row.staff_type}:${row.staff_name}`] = { userId: row.id, name: row.name };
+  }
+  return accounts;
+}
+
+app.get("/api/staff", auth, async (req, res) => {
   const [rows] = await pool.query(
     `SELECT type, name FROM staff ORDER BY type ASC, sort_order ASC, id ASC`,
   );
   res.json({
+    ...(req.isAdmin ? { accounts: await staffAccounts() } : {}),
     team: rows.filter((row) => row.type === "team").map((row) => row.name),
     anesthesiologists: rows
       .filter((row) => row.type === "anesthesiologists")
@@ -1884,6 +1953,11 @@ app.put("/api/staff", auth, async (req, res) => {
         { name, sort_order: index, created_at: now, updated_at: now },
       );
     }
+    await syncStaffLinks(connection, {
+      renames: Array.isArray(req.body?.renames) ? req.body.renames : [],
+      team,
+      anesthesiologists,
+    });
     await connection.commit();
   } catch (error) {
     await connection.rollback();
@@ -1915,7 +1989,7 @@ app.put("/api/staff", auth, async (req, res) => {
     ...actorFromReq(req),
   });
 
-  res.json(after);
+  res.json({ ...after, accounts: await staffAccounts() });
 });
 
 function requireLogsAccess(req, res, next) {
@@ -2117,7 +2191,7 @@ app.get("/api/stats", auth, requireAdmin, async (req, res) => {
 
 app.get("/api/users", auth, requireAdmin, async (_req, res) => {
   try {
-    res.json(await listUsers(pool));
+    res.json(describeUserLinks(await listUsers(pool), await loadStaffRows(pool)));
   } catch (error) {
     console.error("list users failed:", error);
     res.status(500).json({ error: "Не вдалося завантажити користувачів." });
@@ -2182,10 +2256,29 @@ app.put("/api/users/:id", auth, requireAdmin, async (req, res) => {
       return res.status(400).json({ error: "Не можна заблокувати власний акаунт." });
     }
 
+    let staffLink;
+    const currentStaffKey = existing.staff_type ? `${existing.staff_type}:${existing.staff_name}` : "";
+    if (req.body?.staffKey != null && String(req.body.staffKey) !== currentStaffKey) {
+      if (String(req.body.staffKey) === "") {
+        staffLink = null;
+      } else {
+        staffLink = parseStaffKey(req.body.staffKey);
+        const exists = staffLink && (await loadStaffRows(pool))
+          .some((row) => row.type === staffLink.type && row.name === staffLink.name);
+        if (!exists) return res.status(400).json({ error: "Такої людини немає у списку працівників." });
+        const owner = await findActiveUserForStaff(pool, staffLink.type, staffLink.name, existing.id);
+        if (owner && nextStatus === "active") {
+          return res.status(409).json({
+            error: `«${staffLink.name}» уже привʼязаний до акаунта ${owner.name} (${maskEmail(owner.email)}). Спершу заблокуйте або відвʼяжіть той акаунт.`,
+          });
+        }
+      }
+    }
+
     let passwordHash;
     if (password) passwordHash = await hashPassword(password);
 
-    const updated = await updateUser(pool, existing.id, {
+    let updated = await updateUser(pool, existing.id, {
       name,
       email,
       role,
@@ -2193,6 +2286,10 @@ app.put("/api/users/:id", auth, requireAdmin, async (req, res) => {
       passwordHash,
       mustChangePassword: password ? false : undefined,
     });
+    if (staffLink !== undefined) {
+      await setUserStaffLink(pool, updated, staffLink);
+      updated = await findUserById(pool, existing.id);
+    }
 
     if (nextStatus === "disabled" || (password && password.length >= 8)) {
       await revokeUserSessions(pool, existing.id);
@@ -2209,9 +2306,9 @@ app.put("/api/users/:id", auth, requireAdmin, async (req, res) => {
           action: nextStatus === "disabled" && existing.status !== "disabled" ? "ban" : "update",
           before: adminUserDetails(existing),
           after: adminUserDetails(updated),
-          changedFields: ["name", "email", "role", "status", password ? "password" : null].filter(Boolean),
+          changedFields: ["name", "email", "role", "staffName", "status", password ? "password" : null].filter(Boolean),
         })),
-        changedFields: ["name", "email", "role", "status", password ? "password" : null].filter(Boolean),
+        changedFields: ["name", "email", "role", "staffName", "status", password ? "password" : null].filter(Boolean),
         before: adminUserDetails(existing),
         after: adminUserDetails(updated),
         ip: req.clientIp,
