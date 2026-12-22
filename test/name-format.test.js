@@ -46,5 +46,6 @@ test("registration uses the name rules on the server and in the form", () => {
   const login = fs.readFileSync(new URL("../login.js", import.meta.url), "utf8");
   assert.match(server, /const formatted = formatAccountName\(req\.body\?\.name\)/);
   assert.match(server, /findActiveUserByName\(pool, name\)/);
+  assert.match(server, /Не можна розблокувати/);
   assert.match(login, /formatAccountName\(document\.querySelector\("#registerName"\)\.value\)/);
 });

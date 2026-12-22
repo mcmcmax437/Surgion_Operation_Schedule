@@ -2275,6 +2275,15 @@ app.put("/api/users/:id", auth, requireAdmin, async (req, res) => {
       return res.status(400).json({ error: "Не можна заблокувати власний акаунт." });
     }
 
+    if (existing.status === "disabled" && nextStatus === "active") {
+      const twin = await findActiveUserByName(pool, name ?? existing.name, existing.id);
+      if (twin) {
+        return res.status(409).json({
+          error: `Не можна розблокувати: у цієї людини вже є активний акаунт ${twin.name} (${maskEmail(twin.email)}).`,
+        });
+      }
+    }
+
     let staffLink;
     const currentStaffKey = existing.staff_type ? `${existing.staff_type}:${existing.staff_name}` : "";
     if (req.body?.staffKey != null && String(req.body.staffKey) !== currentStaffKey) {
