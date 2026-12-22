@@ -41,6 +41,7 @@ import {
   setUserStaffLink,
   syncStaffLinks,
 } from "./staff-link.js";
+import { findActiveUserWithSameName, parseShortName } from "./person-name.js";
 import {
   clientIp,
   userAgent,
@@ -1160,15 +1161,16 @@ app.post("/api/register", async (req, res) => {
   const ip = clientIp(req);
   const ua = userAgent(req);
   const email = normalizeEmail(req.body?.email);
-  const name = String(req.body?.name || "").trim();
+  const parsedName = parseShortName(req.body?.name);
   const password = String(req.body?.password || "");
 
   if (!isValidEmail(email)) {
     return res.status(400).json({ error: "Вкажіть коректний email." });
   }
-  if (name.length < 2) {
-    return res.status(400).json({ error: "Вкажіть ПІБ або імʼя лікаря." });
+  if (!parsedName.ok) {
+    return res.status(400).json({ error: parsedName.error });
   }
+  const name = parsedName.name;
   if (password.length < 8) {
     return res.status(400).json({ error: "Пароль має містити щонайменше 8 символів." });
   }
@@ -1177,6 +1179,19 @@ app.post("/api/register", async (req, res) => {
     const existing = await findUserByEmail(pool, email);
     if (existing) {
       return res.status(409).json({ error: "Користувач із таким email уже існує." });
+    }
+    const samePerson = await findActiveUserWithSameName(pool, name);
+    if (samePerson) {
+      await recordLoginEvent("login_fail", ip, ua, {
+        email,
+        name,
+        method: "password",
+        reason: "duplicate_account",
+        reasonText: `Спроба зареєструвати другий акаунт: «${name}» уже має акаунт ${samePerson.name}.`,
+      });
+      return res.status(409).json({
+        error: `Акаунт для «${name}» уже існує (${maskEmail(samePerson.email)}). Якщо забули пароль, не створюйте новий акаунт, а зверніться до адміністратора.`,
+      });
     }
     const staffLink = await staffLinkForNewAccount(name);
     if (staffLink.conflict) {
@@ -2214,7 +2229,7 @@ app.put("/api/users/:id", auth, requireAdmin, async (req, res) => {
     const existing = await findUserById(pool, req.params.id);
     if (!existing) return res.status(404).json({ error: "Користувача не знайдено." });
 
-    const name = req.body?.name != null ? String(req.body.name || "").trim() : undefined;
+    let name = req.body?.name != null ? String(req.body.name || "").replace(/\s+/g, " ").trim() : undefined;
     const email = req.body?.email != null ? normalizeEmail(req.body.email) : undefined;
     const role = req.body?.role != null ? normalizeRole(req.body.role) : undefined;
     const status = req.body?.status != null
@@ -2222,8 +2237,19 @@ app.put("/api/users/:id", auth, requireAdmin, async (req, res) => {
       : undefined;
     const password = req.body?.password != null ? String(req.body.password || "") : undefined;
 
-    if (name !== undefined && name.length < 2) {
-      return res.status(400).json({ error: "Вкажіть ПІБ або імʼя." });
+    // Existing names stay as they are; a new or changed name must be "Прізвище І.Б.".
+    if (name !== undefined && name !== String(existing.name || "").trim()) {
+      const parsedName = parseShortName(name);
+      if (!parsedName.ok) return res.status(400).json({ error: parsedName.error });
+      name = parsedName.name;
+      const samePerson = await findActiveUserWithSameName(pool, name, existing.id);
+      if (samePerson) {
+        return res.status(409).json({
+          error: `Ім'я «${name}» уже має інший активний акаунт: ${samePerson.name} (${maskEmail(samePerson.email)}). Спершу заблокуйте той акаунт.`,
+        });
+      }
+    } else if (name !== undefined) {
+      name = undefined;
     }
     if (email !== undefined && !isValidEmail(email)) {
       return res.status(400).json({ error: "Вкажіть коректний email." });
@@ -2248,6 +2274,15 @@ app.put("/api/users/:id", auth, requireAdmin, async (req, res) => {
       if (admins <= 1) {
         return res.status(400).json({
           error: "Не можна зняти або заблокувати останнього активного адміністратора.",
+        });
+      }
+    }
+
+    if (existing.status !== "active" && nextStatus === "active") {
+      const samePerson = await findActiveUserWithSameName(pool, name ?? existing.name, existing.id);
+      if (samePerson) {
+        return res.status(409).json({
+          error: `Не можна розблокувати: для цієї людини вже є активний акаунт ${samePerson.name} (${maskEmail(samePerson.email)}).`,
         });
       }
     }

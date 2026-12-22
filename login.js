@@ -330,11 +330,43 @@ loginPanel?.addEventListener("submit", async (event) => {
   }
 });
 
+// Mirrors server/person-name.js: "Прізвище І.Б.", Ukrainian letters only.
+// The server checks again; this only gives the message before sending.
+const UA_LETTER = "А-ЩЬЮЯҐЄІЇа-щьюяґєії";
+const SURNAME_PART = `[${UA_LETTER}]+(?:[ʼ'’][${UA_LETTER}]+)*`;
+const SHORT_NAME = new RegExp(`^(${SURNAME_PART}(?:-${SURNAME_PART})*)\\s+([${UA_LETTER}])\\.?\\s*([${UA_LETTER}])\\.?$`, "u");
+const NAME_CHARS = new RegExp(`^[${UA_LETTER}ʼ'’.\\-\\s]*$`, "u");
+
+function checkShortName(input) {
+  const text = String(input || "").replace(/\s+/g, " ").trim();
+  const hint = "Вкажіть прізвище та ініціали у форматі «Прізвище І.Б.», наприклад: Шевченко Т.Г.";
+  if (!text) return { error: hint };
+  if (/[A-Za-z]/.test(text)) return { error: "Пишіть прізвище та ініціали лише українськими літерами, без латиниці." };
+  if (!NAME_CHARS.test(text)) return { error: "Використовуйте лише українські літери: без цифр і символів ы, э, ъ, ё." };
+  const match = SHORT_NAME.exec(text);
+  if (!match) return { error: hint };
+  const surname = match[1].replace(/['’]/g, "ʼ").split("-")
+    .map((part) => part.charAt(0).toLocaleUpperCase("uk") + part.slice(1).toLocaleLowerCase("uk"))
+    .join("-");
+  return { name: `${surname} ${match[2].toLocaleUpperCase("uk")}.${match[3].toLocaleUpperCase("uk")}.` };
+}
+
+document.querySelector("#registerName")?.addEventListener("blur", (event) => {
+  const checked = checkShortName(event.target.value);
+  if (checked.name) event.target.value = checked.name;
+});
+
 registerPanel?.addEventListener("submit", async (event) => {
   event.preventDefault();
   clearError();
   const button = document.querySelector("#registerSubmit");
-  const name = document.querySelector("#registerName").value.trim();
+  const checkedName = checkShortName(document.querySelector("#registerName").value);
+  if (checkedName.error) {
+    showError(checkedName.error);
+    return;
+  }
+  const name = checkedName.name;
+  document.querySelector("#registerName").value = name;
   const email = document.querySelector("#registerEmail").value.trim();
   const password = document.querySelector("#registerPassword").value;
   const password2 = document.querySelector("#registerPassword2").value;

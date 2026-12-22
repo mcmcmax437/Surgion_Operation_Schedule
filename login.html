@@ -92,7 +92,7 @@
         </form>
 
         <form class="auth-panel" id="registerPanel" hidden>
-          <label>Прізвище, імʼя та по батькові<input id="registerName" type="text" autocomplete="name" placeholder="Прізвище Імʼя По батькові" required /><small class="register-hint">Українською, як у списку лікарів відділення. Якщо забули пароль, не створюйте новий акаунт, а зверніться до адміністратора.</small></label>
+          <label>Прізвище та ініціали<input id="registerName" type="text" autocomplete="off" placeholder="Шевченко Т.Г." lang="uk" spellcheck="false" required /><small class="register-hint">Формат «Прізвище І.Б.», лише українськими літерами, як у списку лікарів відділення. На одну людину можна мати лише один акаунт: якщо забули пароль, не створюйте новий, а зверніться до адміністратора.</small></label>
           <label>Email<input id="registerEmail" type="email" autocomplete="email" placeholder="doctor@example.com" required /></label>
           <label>Пароль<input id="registerPassword" type="password" autocomplete="new-password" minlength="8" required /></label>
           <label>Підтвердження пароля<input id="registerPassword2" type="password" autocomplete="new-password" minlength="8" required /></label>
@@ -134,6 +134,6 @@
       </div>
     </section>
     <script src="api.js?v=20260918a"></script>
-    <script src="login.js?v=20260918a"></script>
+    <script src="login.js?v=20261222a"></script>
   </body>
 </html>
