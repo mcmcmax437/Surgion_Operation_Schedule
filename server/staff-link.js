@@ -99,6 +99,17 @@ export async function findActiveUserForStaff(db, type, name, exceptUserId = null
   return rows[0] || null;
 }
 
+// An active account whose name is the same person: same surname and
+// initials that do not contradict ("Конік Б.М." vs "Конік Борис Миколайович").
+export async function findActiveUserByName(db, name, exceptUserId = null) {
+  const key = staffNameKey(name);
+  if (!key) return null;
+  const [rows] = await db.query(
+    `SELECT id, name, email FROM users WHERE status = 'active'`,
+  );
+  return rows.find((row) => row.id !== exceptUserId && keysMatch(key, staffNameKey(row.name))) || null;
+}
+
 export async function setUserStaffLink(db, user, link) {
   const role = link ? roleForStaff(user.role, link.type) : user.role;
   await db.query(

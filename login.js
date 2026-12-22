@@ -330,11 +330,50 @@ loginPanel?.addEventListener("submit", async (event) => {
   }
 });
 
+// Mirrors server/name-format.js: Cyrillic only, saved as "Прізвище І.Б.".
+function formatAccountName(input) {
+  const raw = String(input || "").replace(/\s+/g, " ").trim();
+  if (!raw) return { error: "Вкажіть прізвище та ініціали у форматі «Прізвище І.Б.»." };
+  if (/[A-Za-z]/.test(raw)) return { error: "Пишіть кирилицею (українськими літерами), не латиницею." };
+  const parts = raw.split(/[\s.]+/).filter(Boolean);
+  if (parts.some((part) => !/^[А-ЩЬЮЯЄІЇҐа-щьюяєіїґ'ʼ’-]+$/.test(part))) {
+    return { error: "Імʼя може містити лише українські літери, апостроф і дефіс." };
+  }
+  const [surname, ...rest] = parts;
+  if (surname.replace(/['ʼ’-]/g, "").length < 2) return { error: "Вкажіть прізвище повністю, наприклад «Шевченко Т.Г.»." };
+  const initials = rest.length === 1 && rest[0].length === 2 && rest[0] === rest[0].toLocaleUpperCase("uk")
+    ? [...rest[0]]
+    : rest.map((part) => part[0]);
+  if (initials.length !== 2) return { error: "Вкажіть прізвище та два ініціали (імʼя і по батькові): «Прізвище І.Б.»." };
+  const cap = surname.toLocaleLowerCase("uk").split("-")
+    .map((part) => (part ? part[0].toLocaleUpperCase("uk") + part.slice(1) : part)).join("-");
+  return { name: `${cap.replace(/['’]/g, "ʼ")} ${initials.map((ch) => `${ch.toLocaleUpperCase("uk")}.`).join("")}` };
+}
+
+const registerNameInput = document.querySelector("#registerName");
+const registerNamePreview = document.querySelector("#registerNamePreview");
+registerNameInput?.addEventListener("input", () => {
+  if (!registerNamePreview) return;
+  const value = registerNameInput.value.trim();
+  if (!value) {
+    registerNamePreview.textContent = "";
+    return;
+  }
+  const result = formatAccountName(value);
+  registerNamePreview.textContent = result.error || `Буде збережено як: ${result.name}`;
+  registerNamePreview.classList.toggle("is-error", Boolean(result.error));
+});
+
 registerPanel?.addEventListener("submit", async (event) => {
   event.preventDefault();
   clearError();
   const button = document.querySelector("#registerSubmit");
-  const name = document.querySelector("#registerName").value.trim();
+  const formattedName = formatAccountName(document.querySelector("#registerName").value);
+  if (formattedName.error) {
+    showError(formattedName.error);
+    return;
+  }
+  const name = formattedName.name;
   const email = document.querySelector("#registerEmail").value.trim();
   const password = document.querySelector("#registerPassword").value;
   const password2 = document.querySelector("#registerPassword2").value;
